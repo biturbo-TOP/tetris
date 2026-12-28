@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>미니 테트리스</title>
+<style>
+  :root { color-scheme: dark; --bg:#101827; --panel:#1b2940; --line:#34445f; --text:#eef4ff; --muted:#a9b8d0; --accent:#65d6c5; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:20px; background:radial-gradient(circle at top,#243958 0,#101827 55%); color:var(--text); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  .game { width:min(100%,620px); }
+  header { text-align:center; margin-bottom:16px; }
+  h1 { margin:0 0 5px; font-size:clamp(1.7rem,5vw,2.3rem); letter-spacing:.04em; }
+  header p { margin:0; color:var(--muted); font-size:.92rem; }
+  .layout { display:grid; grid-template-columns:minmax(0,1fr) 160px; gap:14px; align-items:start; }
+  .board-wrap,.side-card { background:rgba(27,41,64,.94); border:1px solid var(--line); border-radius:16px; padding:12px; box-shadow:0 14px 36px #0005; }
+  canvas { display:block; width:100%; height:auto; background:#0b1220; border:1px solid #40516e; border-radius:8px; }
+  .side { display:grid; gap:12px; }
+  .side-card h2 { margin:0 0 8px; color:var(--muted); font-size:.78rem; font-weight:700; letter-spacing:.08em; }
+  .value { font-size:1.55rem; font-weight:800; font-variant-numeric:tabular-nums; }
+  #next { width:100%; max-width:132px; margin:auto; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  button { border:1px solid #536783; border-radius:10px; padding:10px 13px; background:#263954; color:var(--text); font:inherit; font-weight:700; cursor:pointer; }
+  button:hover { filter:brightness(1.15); }
+  button.primary { background:#147e78; border-color:#36b6a9; }
+  .help { color:var(--muted); font-size:.82rem; line-height:1.55; }
+  .mobile-controls { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:12px; }
+  .mobile-controls button { padding:12px 4px; font-size:1.1rem; touch-action: manipulation; }
+  .mobile-controls .wide { grid-column:span 2; }
+  .status { min-height:1.4em; color:var(--accent); font-size:.85rem; margin-top:8px; text-align:center; }
+  @media(max-width:480px) {
+    body { padding:12px; }
+    .layout { grid-template-columns:minmax(0,1fr) 112px; gap:8px; }
+    .board-wrap,.side-card { padding:8px; border-radius:12px; }
+    .value { font-size:1.25rem; }
+    .side-card h2 { font-size:.68rem; }
+    .actions button { flex:1; padding:9px 6px; font-size:.85rem; }
+  }
+</style>
+</head>
+<body>
+<main class="game">
+  <header><h1>MINI TETRIS</h1><p>블록을 쌓아 가로줄을 완성하세요.</p></header>
+  <section class="layout">
+    <div class="board-wrap">
+      <canvas id="board" width="300" height="600" aria-label="테트리스 게임 보드"></canvas>
+      <div class="status" id="status" aria-live="polite">게임 준비 완료</div>
+    </div>
+    <aside class="side">
+      <div class="side-card"><h2>SCORE</h2><div class="value" id="score">0</div></div>
+      <div class="side-card"><h2>LINES</h2><div class="value" id="lines">0</div></div>
+      <div class="side-card"><h2>LEVEL</h2><div class="value" id="level">1</div></div>
+      <div class="side-card"><h2>NEXT</h2><canvas id="next" width="120" height="100"></canvas></div>
+      <div class="side-card help"><h2>조작 방법</h2>← → 이동<br>↓ 빠르게 내리기<br>↑ 회전<br>Space 즉시 내리기<br>P 일시정지</div>
+    </aside>
+  </section>
+  <div class="actions">
+    <button class="primary" id="startBtn">게임 시작</button>
+    <button id="pauseBtn">일시정지</button>
+    <button id="restartBtn">다시 시작</button>
+  </div>
+  <div class="mobile-controls" aria-label="모바일 조작 버튼">
+    <button data-action="left" aria-label="왼쪽">◀</button>
+    <button data-action="rotate" aria-label="회전">⟳</button>
+    <button data-action="right" aria-label="오른쪽">▶</button>
+    <button data-action="down" aria-label="아래">▼</button>
+    <button class="wide" data-action="drop">즉시 내리기</button>
+    <button class="wide" data-action="pause">일시정지</button>
+  </div>
+</main>
+<script>
+(() => {
+  const canvas = document.getElementById('board'), ctx = canvas.getContext('2d');
+  const nextCanvas = document.getElementById('next'), nctx = nextCanvas.getContext('2d');
+  const COLS = 10, ROWS = 20, SIZE = 30;
+  const COLORS = [null,'#38c9c3','#4d83e6','#edaa48','#e6d34d','#9b72e8','#54c878','#e66c83'];
+  const SHAPES = [
+    [[1,1,1,1]], [[1,0,0],[1,1,1]], [[0,0,1],[1,1,1]],
+    [[1,1],[1,1]], [[0,1,1],[1,1,0]], [[0,1,0],[1,1,1]], [[1,1,0],[0,1,1]]
+  ];
+  let grid, piece, nextType, score, lines, level, running=false, paused=false, over=false;
+  let dropCounter=0, lastTime=0, animationId=null;
+  const $ = id => document.getElementById(id);
+  function emptyGrid(){ return Array.from({length:ROWS},()=>Array(COLS).fill(0)); }
+  function randomType(){ return Math.floor(Math.random()*SHAPES.length); }
+  function makePiece(type){ return { matrix:SHAPES[type].map(row=>row.slice()), x:Math.floor(COLS/2)-Math.ceil(SHAPES[type][0].length/2), y:0, type }; }
+  function collides(p, dx=0, dy=0, matrix=p.matrix){
+    for(let y=0;y<matrix.length;y++) for(let x=0;x<matrix[y].length;x++) if(matrix[y][x]){
+      const nx=p.x+x+dx, ny=p.y+y+dy;
+      if(nx<0 || nx>=COLS || ny>=ROWS || (ny>=0 && grid[ny][nx])) return true;
+    }
+    return false;
+  }
+  function spawn(){
+    piece=makePiece(nextType); nextType=randomType(); drawNext();
+    if(collides(piece)){ endGame(); }
+  }
+  function rotate(matrix){
+    return matrix[0].map((_,i)=>matrix.map(row=>row[i]).reverse());
+  }
+  function tryRotate(){
+    const rotated=rotate(piece.matrix);
+    for(const offset of [0,-1,1,-2,2]) if(!collides(piece,offset,0,rotated)){piece.x+=offset;piece.matrix=rotated;draw();return;}
+  }
+  function merge(){
+    piece.matrix.forEach((row,y)=>row.forEach((v,x)=>{if(v && piece.y+y>=0) grid[piece.y+y][piece.x+x]=piece.type+1;}));
+  }
+  function clearLines(){
+    let cleared=0;
+    outer: for(let y=ROWS-1;y>=0;y--){
+      for(let x=0;x<COLS;x++) if(!grid[y][x]) continue outer;
+      grid.splice(y,1); grid.unshift(Array(COLS).fill(0)); cleared++; y++;
+    }
+    if(cleared){ lines+=cleared; score += [0,100,300,500,800][cleared]*level; level=1+Math.floor(lines/10); updateStats(); }
+  }
+  function lockPiece(){ merge(); clearLines(); spawn(); }
+  function move(dx){ if(running&&!paused&&!over&& !collides(piece,dx,0)){piece.x+=dx;draw();} }
+  function softDrop(){
+    if(!running||paused||over)return;
+    if(!collides(piece,0,1)){piece.y++;score+=1;updateStats();}
+    else lockPiece();
+    draw();
+  }
+  function hardDrop(){
+    if(!running||paused||over)return;
+    let distance=0; while(!collides(piece,0,1)){piece.y++;distance++;}
+    score+=distance*2; lockPiece(); updateStats(); draw();
+  }
+  function updateStats(){ $('score').textContent=score.toLocaleString('ko-KR'); $('lines').textContent=lines; $('level').textContent=level; }
+  function cell(context,x,y,size,color,alpha=1){
+    context.globalAlpha=alpha; context.fillStyle=color; context.fillRect(x*size+1,y*size+1,size-2,size-2);
+    context.fillStyle='#ffffff25'; context.fillRect(x*size+3,y*size+3,size-6,3); context.globalAlpha=1;
+  }
+  function drawMatrix(context,matrix,offsetX,offsetY,size){
+    matrix.forEach((row,y)=>row.forEach((v,x)=>{if(v)cell(context,offsetX+x,offsetY+y,size,COLORS[v]);}));
+  }
+  function draw(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#0b1220';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.strokeStyle='#ffffff0c';ctx.lineWidth=1;
+    for(let x=0;x<=COLS;x++){ctx.beginPath();ctx.moveTo(x*SIZE,0);ctx.lineTo(x*SIZE,canvas.height);ctx.stroke();}
+    for(let y=0;y<=ROWS;y++){ctx.beginPath();ctx.moveTo(0,y*SIZE);ctx.lineTo(canvas.width,y*SIZE);ctx.stroke();}
+    grid.forEach((row,y)=>row.forEach((v,x)=>{if(v)cell(ctx,x,y,SIZE,COLORS[v]);}));
+    if(piece){
+      let ghost={...piece,y:piece.y};while(!collides(ghost,0,1))ghost.y++;
+      drawMatrix(ctx,ghost.matrix,ghost.x,ghost.y,SIZE);
+      ghost.matrix.forEach((row,y)=>row.forEach((v,x)=>{if(v)cell(ctx,piece.x+x,piece.y+y,SIZE,COLORS[piece.type+1]);}));
+    }
+    if(paused||over){ctx.fillStyle='#07101dcc';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='bold 26px system-ui';ctx.fillText(over?'GAME OVER':'PAUSED',canvas.width/2,canvas.height/2);}
+  }
+  function drawNext(){
+    nctx.clearRect(0,0,nextCanvas.width,nextCanvas.height);nctx.fillStyle='#0b1220';nctx.fillRect(0,0,nextCanvas.width,nextCanvas.height);
+    const m=SHAPES[nextType], size=22, ox=(nextCanvas.width-m[0].length*size)/2/size, oy=(nextCanvas.height-m.length*size)/2/size;
+    drawMatrix(nctx,m,ox,oy,size);
+  }
+  function endGame(){running=false;over=true;$('status').textContent='게임 종료 · 다시 시작을 눌러주세요';draw();if(animationId)cancelAnimationFrame(animationId);}
+  function tick(time=0){
+    if(!running)return;
+    const delta=time-lastTime;lastTime=time;
+    if(!paused&&!over){dropCounter+=delta;const interval=Math.max(100,800-(level-1)*65);if(dropCounter>interval){softDrop();dropCounter=0;}}
+    draw();animationId=requestAnimationFrame(tick);
+  }
+  function start(){
+    if(animationId)cancelAnimationFrame(animationId);
+    grid=emptyGrid();score=0;lines=0;level=1;nextType=randomType();over=false;paused=false;running=true;dropCounter=0;lastTime=0;
+    updateStats();spawn();$('status').textContent='게임 진행 중';$('pauseBtn').textContent='일시정지';draw();animationId=requestAnimationFrame(tick);
+  }
+  function togglePause(){
+    if(!running||over)return;paused=!paused;$('pauseBtn').textContent=paused?'계속하기':'일시정지';
+    $('status').textContent=paused?'일시정지 중':'게임 진행 중';draw();
+  }
+  function action(a){
+    if(a==='left')move(-1); if(a==='right')move(1); if(a==='rotate'&&running&&!paused&&!over)tryRotate();
+    if(a==='down')softDrop(); if(a==='drop')hardDrop(); if(a==='pause')togglePause();
+  }
+  document.addEventListener('keydown',e=>{
+    const map={ArrowLeft:'left',ArrowRight:'right',ArrowDown:'down',ArrowUp:'rotate', ' ':'drop',p:'pause',P:'pause'};
+    if(map[e.key]){e.preventDefault();if(!running&&e.key!=='p'&&e.key!=='P')start();else action(map[e.key]);}
+  });
+  document.querySelectorAll('[data-action]').forEach(btn=>{
+    const a=btn.dataset.action;
+    btn.addEventListener('click',()=>{if(!running&&a!=='pause')start();action(a);});
+  });
+  $('startBtn').addEventListener('click',()=>{if(!running&&!over)start();else if(over)start();});
+  $('restartBtn').addEventListener('click',start);
+  $('pauseBtn').addEventListener('click',togglePause);
+  grid=emptyGrid();nextType=randomType();piece=makePiece(randomType());drawNext();updateStats();draw();
+})();
+</script>
+</body>
+</html>
